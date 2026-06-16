@@ -15,6 +15,7 @@ import cv2
 import gradio as gr
 import numpy as np
 import torch
+import torch_npu
 
 from visual_util import predictions_to_glb
 from vggt_omega.models import VGGTOmega
@@ -22,8 +23,18 @@ from vggt_omega.utils.load_fn import load_and_preprocess_images
 from vggt_omega.utils.pose_enc import encoding_to_camera
 
 
+_DEVICE = "npu" if hasattr(torch, "npu") and torch.npu.is_available() else "cuda"
+
+
+def _empty_cache():
+    if _DEVICE == "npu":
+        torch.npu.empty_cache()
+    else:
+        torch.cuda.empty_cache()
+
+
 def load_model(checkpoint_path: str) -> VGGTOmega:
-    if not torch.cuda.is_available():
+    if _DEVICE == "cuda" and not torch.cuda.is_available():
         raise gr.Error("CUDA is required to run VGGT-Omega.")
     if not os.path.isfile(checkpoint_path):
         raise FileNotFoundError(f"Checkpoint not found: {checkpoint_path}")
@@ -31,7 +42,7 @@ def load_model(checkpoint_path: str) -> VGGTOmega:
     model = VGGTOmega().eval()
     state_dict = torch.load(checkpoint_path, map_location="cpu")
     model.load_state_dict(state_dict)
-    return model.to("cuda")
+    return model.to(_DEVICE)
 
 
 def run_model(target_dir: str, model: VGGTOmega, image_resolution: int) -> dict:
@@ -41,7 +52,7 @@ def run_model(target_dir: str, model: VGGTOmega, image_resolution: int) -> dict:
     if len(image_names) == 0:
         raise gr.Error("No images found. Please upload images or a video first.")
 
-    images = load_and_preprocess_images(image_names, image_resolution=image_resolution).to("cuda")
+    images = load_and_preprocess_images(image_names, image_resolution=image_resolution).to(_DEVICE)
     print(f"Preprocessed images shape: {tuple(images.shape)}")
 
     with torch.inference_mode():
@@ -68,7 +79,7 @@ def run_model(target_dir: str, model: VGGTOmega, image_resolution: int) -> dict:
         predictions_np["intrinsic"],
     )
 
-    torch.cuda.empty_cache()
+    _empty_cache()
     return predictions_np
 
 
@@ -126,7 +137,7 @@ def file_path(file_data) -> str:
 
 def handle_uploads(input_video, input_images, video_sample_fps=1.0):
     gc.collect()
-    torch.cuda.empty_cache()
+    _empty_cache()
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     target_dir = os.path.join("demo_outputs", f"input_images_{timestamp}")
@@ -190,7 +201,7 @@ def gradio_demo(
     conf_thres = max(3.0, float(conf_thres))
 
     gc.collect()
-    torch.cuda.empty_cache()
+    _empty_cache()
 
     target_dir_images = os.path.join(target_dir, "images")
     all_files = sorted(os.listdir(target_dir_images))
@@ -224,7 +235,7 @@ def gradio_demo(
 
     del predictions
     gc.collect()
-    torch.cuda.empty_cache()
+    _empty_cache()
 
     return (
         glbfile,
@@ -348,9 +359,7 @@ def build_ui(model: VGGTOmega, image_resolution: int):
         checkbox_label_text_color_selected="*button_primary_text_color",
     )
 
-    with gr.Blocks(
-        theme=theme,
-        css="""
+    _css = """
         .custom-log * {
             font-style: italic;
             font-size: 22px !important;
@@ -361,9 +370,9 @@ def build_ui(model: VGGTOmega, image_resolution: int):
             color: transparent !important;
             text-align: center !important;
         }
+    """
 
-        """,
-    ) as demo:
+    with gr.Blocks() as demo:
         gr.HTML(
             """
         <h1>🌀 VGGT-Ω</h1>
@@ -409,7 +418,6 @@ def build_ui(model: VGGTOmega, image_resolution: int):
                     label="Preview",
                     columns=4,
                     height="300px",
-                    show_download_button=True,
                     object_fit="contain",
                     preview=True,
                 )
@@ -563,7 +571,7 @@ def build_ui(model: VGGTOmega, image_resolution: int):
             outputs=[reconstruction_output, log_output, camera_position_output],
         )
 
-    return demo
+    return demo, theme, _css
 
 
 def parse_args():
@@ -580,12 +588,14 @@ def main():
     args = parse_args()
     print(f"Loading checkpoint from {args.checkpoint}")
     model = load_model(args.checkpoint)
-    demo = build_ui(model, args.image_resolution)
+    demo, theme, css = build_ui(model, args.image_resolution)
     demo.queue(max_size=20).launch(
         server_name=args.server_name,
         server_port=args.server_port,
         share=args.share,
         show_error=True,
+        theme=theme,
+        css=css,
     )
 
 
