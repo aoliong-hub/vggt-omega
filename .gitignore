@@ -17,3 +17,4 @@ skyseg.onnx.tmp
 *.pth
 *.safetensors
 apple.mp4
+kernel_meta/
