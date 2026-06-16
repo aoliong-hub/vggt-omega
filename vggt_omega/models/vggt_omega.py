@@ -36,8 +36,9 @@ class VGGTOmega(nn.Module):
         if len(images.shape) == 4:
             images = images.unsqueeze(0)
 
-        amp_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
-        with torch.autocast(device_type="cuda", dtype=amp_dtype):
+        device_type = images.device.type
+        amp_dtype = torch.bfloat16 if _is_bf16_supported(device_type) else torch.float16
+        with torch.autocast(device_type=device_type, dtype=amp_dtype):
             aggregated_tokens_list, patch_token_start = self.aggregator(images)
 
         final_tokens = aggregated_tokens_list[-1]
@@ -47,7 +48,7 @@ class VGGTOmega(nn.Module):
         predictions = {
             "camera_and_register_tokens": final_tokens[:, :, :patch_token_start].contiguous(),
         }
-        with torch.autocast(device_type="cuda", enabled=False):
+        with torch.autocast(device_type=device_type, enabled=False):
             if self.camera_head is not None:
                 predictions["pose_enc"] = self.camera_head(
                     aggregated_tokens_list,
@@ -74,6 +75,14 @@ class VGGTOmega(nn.Module):
         if not self.training:
             predictions["images"] = images
         return predictions
+
+
+def _is_bf16_supported(device_type: str) -> bool:
+    if device_type == "npu":
+        return torch.npu.is_bf16_supported()
+    if device_type == "cuda":
+        return torch.cuda.is_bf16_supported()
+    return False
 
 
 def _warn_if_rope_not_max(aggregator: nn.Module) -> None:
